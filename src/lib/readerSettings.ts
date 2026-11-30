@@ -33,6 +33,8 @@ export interface BookTypography {
 
 export type ReaderMode = 'preserve' | 'own';
 export type ReaderTheme = 'paper' | 'sepia' | 'night';
+/** How a chapter flows: carved into pages, or one scrolling document. */
+export type ReaderFlow = 'paginated' | 'scroll';
 
 export interface ReaderSettings {
   /** Applies when a book has no override. */
@@ -42,6 +44,7 @@ export interface ReaderSettings {
   mode: ReaderMode;
   theme: ReaderTheme;
   columns: Columns;
+  flow: ReaderFlow;
   justifyWarningSeen: boolean;
 }
 
@@ -66,6 +69,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   mode: 'preserve',
   theme: 'paper',
   columns: 'auto',
+  flow: 'paginated',
   justifyWarningSeen: false,
 };
 

@@ -55,6 +55,22 @@ const PATHS = {
   chevronDown: <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />,
   check: <path d="m3.25 8.5 3.25 3.25 6.25-7" />,
   back: <path d="M12.5 8H3.75M7.25 3.75 3 8l4.25 4.25" />,
+  expand: (
+    <>
+      <path d="M2.5 5.5v-3h3" />
+      <path d="M10.5 2.5h3v3" />
+      <path d="M13.5 10.5v3h-3" />
+      <path d="M5.5 13.5h-3v-3" />
+    </>
+  ),
+  compress: (
+    <>
+      <path d="M5.5 2.5v3h-3" />
+      <path d="M13.5 5.5h-3v-3" />
+      <path d="M10.5 13.5v-3h3" />
+      <path d="M2.5 10.5h3v3" />
+    </>
+  ),
   more: (
     <>
       <circle cx="3.5" cy="8" r=".9" fill="currentColor" stroke="none" />
