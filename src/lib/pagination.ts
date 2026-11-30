@@ -282,7 +282,7 @@ export function textOffsetAtPage(doc: Document, pageIndex: number, geometry: Pag
 }
 
 /** Locates a document-wide character offset. */
-function locateOffset(doc: Document, offset: number): { node: Text; local: number } | null {
+export function locateOffset(doc: Document, offset: number): { node: Text; local: number } | null {
   const walker = textWalker(doc);
   if (!walker) return null;
   let seen = 0;

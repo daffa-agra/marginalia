@@ -6,7 +6,7 @@ import {
   normaliseTypography,
   typographyFor,
 } from './readerSettings';
-import type { BookTypography, Columns, ReaderMode, ReaderSettings, ReaderTheme } from './readerSettings';
+import type { BookTypography, Columns, ReaderFlow, ReaderMode, ReaderSettings, ReaderTheme } from './readerSettings';
 import { loadReaderSettings, saveReaderSettings } from '../storage';
 
 /**
@@ -31,6 +31,7 @@ export function useReaderSettings(bookId: string) {
       mode: raw.mode === 'own' ? 'own' : 'preserve',
       theme: raw.theme === 'sepia' || raw.theme === 'night' ? raw.theme : 'paper',
       columns: raw.columns === 1 || raw.columns === 2 ? raw.columns : 'auto',
+      flow: raw.flow === 'scroll' ? 'scroll' : 'paginated',
       justifyWarningSeen: Boolean(raw.justifyWarningSeen),
     };
   });
@@ -99,6 +100,10 @@ export function useReaderSettings(bookId: string) {
     setSettings((c) => ({ ...c, columns }));
   }, []);
 
+  const setFlow = useCallback((flow: ReaderFlow) => {
+    setSettings((c) => ({ ...c, flow }));
+  }, []);
+
   const markJustifyWarningSeen = useCallback(() => {
     setSettings((c) => ({ ...c, justifyWarningSeen: true }));
   }, []);
@@ -117,6 +122,7 @@ export function useReaderSettings(bookId: string) {
     setMode,
     setTheme,
     setColumns,
+    setFlow,
     markJustifyWarningSeen,
   };
 }
