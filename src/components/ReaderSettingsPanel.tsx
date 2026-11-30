@@ -1,6 +1,6 @@
 import type { ReaderSettingsStore } from '../lib/useReaderSettings';
 import { PRESETS, LIMITS } from '../lib/readerSettings';
-import type { BookTypography } from '../lib/readerSettings';
+import type { BookTypography, ReaderFlow } from '../lib/readerSettings';
 import { Icon } from './icons';
 
 /**
@@ -171,17 +171,30 @@ export function ReaderSettingsPanel({
 
       <div className="reader-settings-group">
         <h3>Page</h3>
-        {slider('Margins', 'marginPercent', 1, (v) => `${v}%`)}
-        {slider('Writing margin', 'writingMarginPercent', 1, (v) => `${v}%`)}
-        {choice<ReaderColumns>(
-          'Columns',
+        {choice<ReaderFlow>(
+          'Layout',
           [
-            { value: 'auto', label: 'Auto' },
-            { value: '1', label: 'One' },
-            { value: '2', label: 'Two' },
+            { value: 'paginated', label: 'Pages' },
+            { value: 'scroll', label: 'Scroll' },
           ],
-          String(settings.columns) as ReaderColumns,
-          (v) => store.setColumns(v === 'auto' ? 'auto' : (Number(v) as 1 | 2)),
+          settings.flow,
+          store.setFlow,
+        )}
+        {settings.flow === 'paginated' && (
+          <>
+            {slider('Margins', 'marginPercent', 1, (v) => `${v}%`)}
+            {slider('Writing margin', 'writingMarginPercent', 1, (v) => `${v}%`)}
+            {choice<ReaderColumns>(
+              'Columns',
+              [
+                { value: 'auto', label: 'Auto' },
+                { value: '1', label: 'One' },
+                { value: '2', label: 'Two' },
+              ],
+              String(settings.columns) as ReaderColumns,
+              (v) => store.setColumns(v === 'auto' ? 'auto' : (Number(v) as 1 | 2)),
+            )}
+          </>
         )}
       </div>
 

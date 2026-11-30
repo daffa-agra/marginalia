@@ -1047,7 +1047,15 @@ a {
  */
 .reader {
   position: fixed;
-  inset: 0;
+  /* top + height rather than inset: the layout viewport on a phone keeps its
+     largest height even while the URL bar is shown, so `inset: 0` paginates
+     into the area under the toolbar and the bottom of every page is cut off.
+     dvh tracks the visible viewport as the browser chrome collapses. */
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 100vh;
+  height: 100dvh;
   display: block;
   background: var(--bg);
   z-index: 45;
@@ -1055,7 +1063,12 @@ a {
 
 .reader-stage {
   position: absolute;
-  inset: 0;
+  /* Clear the home indicator / gesture bar, so the last lines of a page are
+     never laid out underneath it. 0 on browsers without a safe area. */
+  left: 0;
+  right: 0;
+  top: 0;
+  height: calc(100% - env(safe-area-inset-bottom, 0px));
   background: var(--surface);
   overflow: hidden;
 }
@@ -1095,6 +1108,8 @@ a {
   align-items: center;
   gap: var(--s-3);
   padding: var(--s-2) var(--s-4);
+  /* Keep the controls above the home indicator / gesture bar on phones. */
+  padding-bottom: calc(var(--s-2) + env(safe-area-inset-bottom, 0px));
   min-height: 44px;
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   backdrop-filter: blur(8px);

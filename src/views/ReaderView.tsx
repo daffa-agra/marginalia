@@ -28,6 +28,7 @@ import {
 import type { PageGeometry } from '../lib/pagination';
 import { useReaderSettings } from '../lib/useReaderSettings';
 import { buildAnchor, paintHighlights } from '../lib/anchors';
+import { scrollToFraction, textFractionAtScroll } from '../lib/scrollFlow';
 
 /** The centre band of a page toggles the chrome, as a fraction of the width. */
 const CENTRE_BAND = { start: 0.375, end: 0.625 };
@@ -65,6 +66,9 @@ export function ReaderView({
   const settingsStore = useReaderSettings(book.id);
   const { typography, settings } = settingsStore;
 
+  /** Scroll layout: one tall, natively scrolling document instead of pages. */
+  const isScroll = settings.flow === 'scroll';
+
   const [parsed, setParsed] = useState<ParsedBook | null>(null);
   const [chapterIndex, setChapterIndex] = useState(0);
   const [pageIndex, setPageIndex] = useState(0);
@@ -76,6 +80,10 @@ export function ReaderView({
   const [ready, setReady] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
   const [stageWidth, setStageWidth] = useState(0);
+  /** True while the browser is showing the reader full screen. */
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  /** Scroll-mode reading fraction of the current chapter, for the progress bar. */
+  const [flowFraction, setFlowFraction] = useState(0);
 
   /** The passage the reader has selected, and where to float the toolbar. */
   const [selection, setSelection] = useState<{
@@ -91,6 +99,10 @@ export function ReaderView({
   const frameRef = useRef<HTMLIFrameElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const bufferRef = useRef<ArrayBuffer | null>(null);
+  /** The reader surface itself: the element that goes full screen. */
+  const readerRef = useRef<HTMLElement>(null);
+  /** Debounce timer for saving the scroll position while reading. */
+  const scrollSaveTimer = useRef<number | undefined>(undefined);
 
   /** Where to land once the next chapter has laid out. */
   const pendingFraction = useRef(0);
@@ -200,9 +212,18 @@ export function ReaderView({
     [settings.columns, stageWidth, typography.fontSizePx, typography.measureCh],
   );
 
+  // In scroll mode there are no columns, so a two-column spread must not leak
+  // its gutter padding into the scrolling document.
   const readerCss = useMemo(
-    () => buildReaderCss({ typography, mode: settings.mode, theme: settings.theme, columns }),
-    [typography, settings.mode, settings.theme, columns],
+    () =>
+      buildReaderCss({
+        typography,
+        mode: settings.mode,
+        theme: settings.theme,
+        columns: isScroll ? 1 : columns,
+        flow: settings.flow,
+      }),
+    [typography, settings.mode, settings.theme, settings.flow, columns, isScroll],
   );
 
   const persistPosition = useCallback(
@@ -222,6 +243,29 @@ export function ReaderView({
     const doc = frameRef.current?.contentDocument;
     const stage = stageRef.current;
     if (!doc || !doc.body || !stage) return;
+
+    // Scroll mode: no geometry to measure. Restore the stored place by
+    // resolving the text fraction to its line and scrolling there.
+    if (isScroll) {
+      setGeometry(null);
+      geometryRef.current = null;
+      const fragment = pendingFragment.current;
+      const fraction = pendingFraction.current;
+      pendingFraction.current = 0;
+      pendingFragment.current = null;
+      if (fragment && doc.getElementById(fragment)) {
+        // A TOC or note link target: bring the element itself to the top.
+        doc.getElementById(fragment)!.scrollIntoView();
+        setFlowFraction(textFractionAtScroll(doc));
+      } else {
+        scrollToFraction(doc, fraction);
+        setFlowFraction(fraction);
+      }
+      setReady(true);
+      paintRef.current();
+      return;
+    }
+
     const width = stage.clientWidth;
     const height = stage.clientHeight;
     if (width === 0 || height === 0) return;
@@ -257,7 +301,7 @@ export function ReaderView({
       if (fraction >= 1) return Math.max(0, next.pageCount - 1);
       return pageForTextFraction(doc!, fraction, next);
     }
-  }, [columns]);
+  }, [columns, isScroll]);
 
   /* ── render the chapter ── */
   useEffect(() => {
@@ -271,8 +315,13 @@ export function ReaderView({
     // is thrown away. A chapter change brings its own pending fraction.
     const doc = frameRef.current?.contentDocument;
     const current = geometryRef.current;
-    if (renderedChapter.current === chapterIndex && doc && current) {
-      pendingFraction.current = textFractionAtPage(doc, pageIndexRef.current, current);
+    if (renderedChapter.current === chapterIndex && doc) {
+      // Scroll mode has no geometry: the fraction reads off the scroll itself.
+      pendingFraction.current = isScroll
+        ? textFractionAtScroll(doc)
+        : current
+          ? textFractionAtPage(doc, pageIndexRef.current, current)
+          : 0;
     }
     renderedChapter.current = chapterIndex;
     setReady(false);
@@ -302,25 +351,43 @@ export function ReaderView({
 
     // A mouse wheel is a page turn in a paginated book, not a scroll: there is
     // nowhere to scroll to. The delta is accumulated so a trackpad flick is one
-    // page rather than one page per event.
-    doc.addEventListener(
-      'wheel',
-      (event) => {
-        // A mostly-horizontal wheel turns sideways.
-        const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
-        const delta = horizontal ? event.deltaX : event.deltaY;
-        if (delta === 0) return;
-        event.preventDefault();
-        const now = Date.now();
-        if (now < wheelLock.current) return;
-        wheelAccum.current += delta;
-        if (Math.abs(wheelAccum.current) < 40) return;
-        turnPageRef.current(wheelAccum.current > 0 ? 1 : -1);
-        wheelAccum.current = 0;
-        wheelLock.current = now + 220;
-      },
-      { passive: false },
-    );
+    // page rather than one page per event. In scroll mode the wheel scrolls
+    // natively and is left alone.
+    if (!isScroll) {
+      doc.addEventListener(
+        'wheel',
+        (event) => {
+          // A mostly-horizontal wheel turns sideways.
+          const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY);
+          const delta = horizontal ? event.deltaX : event.deltaY;
+          if (delta === 0) return;
+          event.preventDefault();
+          const now = Date.now();
+          if (now < wheelLock.current) return;
+          wheelAccum.current += delta;
+          if (Math.abs(wheelAccum.current) < 40) return;
+          turnPageRef.current(wheelAccum.current > 0 ? 1 : -1);
+          wheelAccum.current = 0;
+          wheelLock.current = now + 220;
+        },
+        { passive: false },
+      );
+    } else {
+      // Scrolling is reading: debounce the position onto the book so progress
+      // and the resume point follow without saving on every frame.
+      doc.addEventListener(
+        'scroll',
+        () => {
+          if (scrollSaveTimer.current) window.clearTimeout(scrollSaveTimer.current);
+          scrollSaveTimer.current = window.setTimeout(() => {
+            scrollSaveTimer.current = undefined;
+            setFlowFraction(textFractionAtScroll(doc));
+            persistPosition(chapterIndex, textFractionAtScroll(doc));
+          }, 350);
+        },
+        { passive: true },
+      );
+    }
 
     doc.addEventListener('pointerdown', (event) => {
       if (event.pointerType === 'mouse' && event.button !== 0) return;
@@ -376,20 +443,27 @@ export function ReaderView({
       if (href.startsWith('#')) {
         const el = doc.getElementById(href.slice(1));
         if (el) {
-          const current = geometryRef.current;
-          if (current) {
-            const page = pageForElement(doc, el, current);
-            setPageIndex(page);
-            pageIndexRef.current = page;
-            showPage(doc, page, current);
-            persistPosition(chapterIndex, textFractionAtPage(doc, page, current));
+          if (isScroll) {
+            el.scrollIntoView();
+            const fraction = textFractionAtScroll(doc);
+            setFlowFraction(fraction);
+            persistPosition(chapterIndex, fraction);
+          } else {
+            const current = geometryRef.current;
+            if (current) {
+              const page = pageForElement(doc, el, current);
+              setPageIndex(page);
+              pageIndexRef.current = page;
+              showPage(doc, page, current);
+              persistPosition(chapterIndex, textFractionAtPage(doc, page, current));
+            }
           }
         }
         return;
       }
       linkHandlerRef.current(href);
     });
-  }, [chapterIndex, persistPosition]);
+  }, [chapterIndex, persistPosition, isScroll]);
 
   /**
    * Paints this chapter's saved notes over the text.
@@ -497,7 +571,9 @@ export function ReaderView({
       timer = window.setTimeout(() => {
         const doc = frameRef.current?.contentDocument;
         const current = geometryRef.current;
-        if (doc && current) {
+        if (doc && isScroll) {
+          pendingFraction.current = textFractionAtScroll(doc);
+        } else if (doc && current) {
           pendingFraction.current = textFractionAtPage(doc, pageIndexRef.current, current);
         }
         repaginate();
@@ -508,7 +584,7 @@ export function ReaderView({
       observer.disconnect();
       if (timer) window.clearTimeout(timer);
     };
-  }, [repaginate]);
+  }, [repaginate, isScroll]);
 
   /**
    * Chrome is hidden only by a deliberate act — a centre tap, Escape, or a
@@ -519,6 +595,38 @@ export function ReaderView({
     setChromeVisible((visible) => !visible);
     setTocOpen(false);
     setSettingsOpen(false);
+  }, []);
+
+  /* ── full screen ── */
+  // Only offered where the platform allows it at all: iPhone's Safari keeps
+  // `fullscreenEnabled` false, and a button that silently does nothing is
+  // worse than no button.
+  const fullscreenSupported = useMemo(
+    () => typeof document !== 'undefined' && document.fullscreenEnabled === true,
+    [],
+  );
+
+  const toggleFullscreen = useCallback(() => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {
+        // Leaving is the browser's call too; nothing to recover.
+      });
+      return;
+    }
+    readerRef.current?.requestFullscreen?.().catch(() => {
+      // Refused (permissions, unsupported element): stay windowed.
+    });
+  }, []);
+
+  // Escape leaves fullscreen without our involvement; mirror the real state,
+  // and surface the chrome again so the reader is never left buttonless.
+  useEffect(() => {
+    const onChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+      setChromeVisible(true);
+    };
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
 
   const goToPage = useCallback(
@@ -533,6 +641,44 @@ export function ReaderView({
       persistPosition(chapterIndex, textFractionAtPage(doc, clamped, current));
     },
     [chapterIndex, persistPosition],
+  );
+
+  /**
+   * Scroll-mode page turn: one viewport of reading, with chapter edges falling
+   * through to the neighbouring chapter the way page turns do.
+   */
+  const turnScroll = useCallback(
+    (direction: 1 | -1) => {
+      const doc = frameRef.current?.contentDocument;
+      const view = doc?.defaultView;
+      if (!doc || !view || !parsed) return;
+      const max = doc.documentElement.scrollHeight - view.innerHeight;
+      const atEnd = view.scrollY >= max - 1;
+      const atStart = view.scrollY <= 0;
+
+      if (direction > 0) {
+        if (atEnd) {
+          if (chapterIndex < parsed.chapters.length - 1) {
+            pendingFraction.current = 0;
+            persistPosition(chapterIndex + 1, 0);
+            setChapterIndex(chapterIndex + 1);
+          }
+          return;
+        }
+        view.scrollBy({ top: view.innerHeight * 0.9, behavior: 'smooth' });
+        return;
+      }
+      if (atStart) {
+        if (chapterIndex > 0) {
+          pendingFraction.current = 1;
+          persistPosition(chapterIndex - 1, 1);
+          setChapterIndex(chapterIndex - 1);
+        }
+        return;
+      }
+      view.scrollBy({ top: -view.innerHeight * 0.9, behavior: 'smooth' });
+    },
+    [parsed, chapterIndex, persistPosition],
   );
 
   const goToChapter = useCallback(
@@ -555,6 +701,10 @@ export function ReaderView({
 
   const turnPage = useCallback(
     (direction: 1 | -1) => {
+      if (isScroll) {
+        turnScroll(direction);
+        return;
+      }
       const current = geometryRef.current;
       if (!current || !parsed) return;
       const next = pageIndexRef.current + direction;
@@ -577,7 +727,7 @@ export function ReaderView({
       }
       goToPage(next);
     },
-    [parsed, chapterIndex, goToPage, persistPosition],
+    [parsed, chapterIndex, goToPage, persistPosition, isScroll, turnScroll],
   );
 
   /** A relative link inside the book: the same chapter, or another one. */
@@ -587,14 +737,23 @@ export function ReaderView({
       const [rawPath, fragment] = href.split('#');
       if (!rawPath && fragment) {
         const doc = frameRef.current?.contentDocument;
-        const current = geometryRef.current;
         const el = doc?.getElementById(fragment);
-        if (doc && current && el) {
-          const page = pageForElement(doc, el, current);
-          setPageIndex(page);
-          pageIndexRef.current = page;
-          showPage(doc, page, current);
-          persistPosition(chapterIndex, textFractionAtPage(doc, page, current));
+        if (doc && el) {
+          if (isScroll) {
+            el.scrollIntoView();
+            const fraction = textFractionAtScroll(doc);
+            setFlowFraction(fraction);
+            persistPosition(chapterIndex, fraction);
+            return;
+          }
+          const current = geometryRef.current;
+          if (current) {
+            const page = pageForElement(doc, el, current);
+            setPageIndex(page);
+            pageIndexRef.current = page;
+            showPage(doc, page, current);
+            persistPosition(chapterIndex, textFractionAtPage(doc, page, current));
+          }
         }
         return;
       }
@@ -610,7 +769,7 @@ export function ReaderView({
       if (target < 0) return;
       goToChapter(target, 0, fragment || null);
     },
-    [parsed, chapterIndex, goToChapter, persistPosition],
+    [parsed, chapterIndex, goToChapter, persistPosition, isScroll],
   );
 
   /* ── gestures: tap zones and swipes ── */
@@ -653,6 +812,11 @@ export function ReaderView({
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
 
       if (event.key === 'Escape') {
+        if (document.fullscreenElement) {
+          event.preventDefault();
+          document.exitFullscreen().catch(() => {});
+          return;
+        }
         if (settingsOpen) setSettingsOpen(false);
         else if (tocOpen) setTocOpen(false);
         else onBack();
@@ -663,6 +827,10 @@ export function ReaderView({
         setTocOpen((open) => !open);
         setSettingsOpen(false);
         setChromeVisible(true);
+        return;
+      }
+      if (key === 'f' && fullscreenSupported) {
+        toggleFullscreen();
         return;
       }
       if (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === ' ') {
@@ -706,6 +874,8 @@ export function ReaderView({
     handleHighlightClick,
     paintChapterHighlights,
     composerNote,
+    fullscreenSupported,
+    toggleFullscreen,
   ]);
 
   /* ── saving what the reader wrote ── */
@@ -777,6 +947,10 @@ export function ReaderView({
 
   /* ── progress ── */
   const percent = useMemo(() => {
+    // Scroll mode: the debounced scroll fraction stands in for the page.
+    if (isScroll) {
+      return bookProgress({ chapter: chapterIndex, fraction: flowFraction, updatedAt: 0 }, total || 1);
+    }
     const doc = frameRef.current?.contentDocument;
     if (doc && geometry) {
       const fraction = textFractionAtPage(doc, pageIndex, geometry);
@@ -785,7 +959,7 @@ export function ReaderView({
     return bookProgress(book.position ?? null, total || 1);
     // `ready` and `chapterIndex` change when the document does.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [book.position, chapterIndex, pageIndex, geometry, total, ready]);
+  }, [book.position, chapterIndex, pageIndex, geometry, total, ready, isScroll, flowFraction]);
 
   const opening = loading || (!ready && !error);
 
@@ -806,6 +980,7 @@ export function ReaderView({
 
   return (
     <section
+      ref={readerRef}
       className={chromeVisible ? 'reader chrome-visible' : 'reader'}
       aria-label={`Reading ${book.title}`}
       data-theme-reader={settings.theme}
@@ -824,6 +999,17 @@ export function ReaderView({
           )}
         </div>
         <div className="reader-bar-actions">
+          {fullscreenSupported && (
+            <button
+              type="button"
+              className="reader-icon-btn"
+              aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+              aria-pressed={isFullscreen}
+              onClick={toggleFullscreen}
+            >
+              <Icon name={isFullscreen ? 'compress' : 'expand'} />
+            </button>
+          )}
           <button
             type="button"
             className="reader-icon-btn"

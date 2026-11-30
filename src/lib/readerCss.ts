@@ -45,9 +45,11 @@ export interface CssInput {
   theme: ReaderTheme;
   /** How many columns a page holds. */
   columns: 1 | 2;
+  /** How the chapter flows: fixed pages or one scrolling document. */
+  flow: 'paginated' | 'scroll';
 }
 
-export function buildReaderCss({ typography: t, mode, theme, columns }: CssInput): string {
+export function buildReaderCss({ typography: t, mode, theme, columns, flow }: CssInput): string {
   const palette = THEMES[theme];
   const fontStack = FONT_STACKS[t.fontFamily];
   const own = mode === 'own';
@@ -104,18 +106,41 @@ export function buildReaderCss({ typography: t, mode, theme, columns }: CssInput
   const EXEMPT = 'figure, table, pre, code, math, svg, img';
   const MEASURE = `${t.measureCh}ch`;
 
+  /* Page geometry. Paginated: html is the fixed page box the paginator carves
+     into columns, and the body is the translated column strip. Scroll: the
+     document is one tall, natively scrolling column — no height, no columns,
+     no transform — and the page margins become plain block padding. */
+  const rootGeometry =
+    flow === 'paginated'
+      ? `height: 100% !important;
+  overflow: hidden !important;`
+      : `height: auto !important;
+  overflow: auto !important;`;
+
+  const bodyGeometry =
+    flow === 'paginated'
+      ? `  /* One page tall: with column-fill:auto the browser fills a column to this
+     height and flows the remainder into the next column. */
+  height: 100% !important;
+  margin: 0 !important;
+  transform: translateX(0);
+  will-change: transform;`
+      : `  height: auto !important;
+  margin: 0 !important;
+  /* Room to breathe at the top and bottom of the scroll. */
+  padding: 1.5em 0 3em !important;`;
+
   return `
 :root {
   color-scheme: ${theme === 'night' ? 'dark' : 'light'};
   /* The page box. Its width is the paginator's translate stride: page n starts
      at exactly n × width, with no margin arithmetic in between. */
   box-sizing: border-box;
-  height: 100% !important;
   width: 100% !important;
   padding: 0 !important;
   margin: 0 !important;
   background: ${palette.surface} !important;
-  overflow: hidden !important;
+  ${rootGeometry}
 }
 html, body { margin: 0 !important; }
 html { background: ${palette.surface} !important; }
@@ -131,14 +156,9 @@ body {
      The page margin lives on the text blocks instead. */
   width: 100% !important;
   padding: 0 !important;
-  /* One page tall: with column-fill:auto the browser fills a column to this
-     height and flows the remainder into the next column. */
-  height: 100% !important;
-  margin: 0 !important;
+${bodyGeometry}
   -webkit-text-size-adjust: 100%;
   overflow-wrap: break-word;
-  transform: translateX(0);
-  will-change: transform;
 }
 #book-content {
   /* No measure cap here: the page width already limits the line, and a cap
