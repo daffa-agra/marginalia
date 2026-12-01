@@ -50,6 +50,9 @@ alongside the object collection.
 
 ## Deploying
 
+See [DEPLOYING.md](DEPLOYING.md) for a step-by-step walkthrough, including how
+to create and use a Cloudflare API token for scripted deploys.
+
 ```bash
 cd worker
 npm install
