@@ -89,6 +89,16 @@ function crc32(buf) {
   return (crc ^ -1) >>> 0;
 }
 
+const args = process.argv.slice(2);
+function argValue(name) {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+// Optional overrides let other tests build a second, differently-titled book.
+const TITLE = argValue('--title') || "The Lighthouse Keeper's Daughter";
+const AUTHOR = argValue('--author') || 'Eleanor Voss';
+
 const EPUB_FILES = {
   mimetype: 'application/epub+zip',
   'META-INF/container.xml': `<?xml version="1.0"?>
@@ -100,8 +110,8 @@ const EPUB_FILES = {
   'OEBPS/content.opf': `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>The Lighthouse Keeper's Daughter</dc:title>
-    <dc:creator>Eleanor Voss</dc:creator>
+    <dc:title>${TITLE}</dc:title>
+    <dc:creator>${AUTHOR}</dc:creator>
     <dc:language>en</dc:language>
     <dc:identifier id="bookid">urn:uuid:test-1234</dc:identifier>
     <dc:publisher>Salt &amp; Signal Press</dc:publisher>
