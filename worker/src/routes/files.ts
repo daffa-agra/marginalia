@@ -1,0 +1,219 @@
+/**
+ * The file endpoints.
+ *
+ * The Worker never touches book bytes — its free tier allows 10 ms of CPU per
+ * request, and a 5 MB body is orders of magnitude past that — so these two
+ * endpoints only decide *whether* to sign, then sign a five-minute URL against
+ * one object and get out of the way. The quota ledger in D1 is what keeps the
+ * decision cheap and the bucket inside the free tier.
+ */
+
+import { json, unauthorised } from '../auth';
+import { corsHeaders } from '../env';
+import type { Env } from '../env';
+import { badRequest, isRecord } from '../http';
+import { resolveJournal } from '../resolver';
+import { isConfigured, objectKey, presign } from '../r2';
+import { checkQuota, checkRate } from '../quota';
+
+/**
+ * The R2 signing configuration, or `null` when it has not been set up.
+ *
+ * Checked explicitly so a missing secret produces "file storage is not
+ * configured" rather than a 500 from inside the signer.
+ */
+export function r2Config(env: Env): { accountId: string; accessKeyId: string; secretAccessKey: string; bucket: string } | null {
+  const config = {
+    accountId: env.R2_ACCOUNT_ID,
+    accessKeyId: env.R2_ACCESS_KEY_ID,
+    secretAccessKey: env.R2_SECRET_ACCESS_KEY,
+    bucket: env.R2_BUCKET,
+  };
+  return isConfigured(config) ? config : null;
+}
+
+function storageNotConfigured(request: Request, env: Env): Response {
+  return json(
+    { error: 'File storage is not configured on this server yet. Reading and syncing still work.' },
+    503,
+    corsHeaders(request, env),
+  );
+}
+
+
+export async function handleUploadUrl(request: Request, env: Env): Promise<Response> {
+  // Create-on-first-contact, like /api/hello: a brand-new browser's first book
+  // must not depend on a sync having run first. The capability key is the
+  // account, so a well-formed key is enough to name (and create) the journal.
+  const journal = await resolveJournal(request, env, true);
+  if (!journal) return unauthorised(corsHeaders(request, env));
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return badRequest('Body is not valid JSON', request, env);
+  }
+  if (!isRecord(body)) return badRequest('Body must be an object', request, env);
+
+  const bookId = typeof body.bookId === 'string' ? body.bookId : '';
+  const sha256 = typeof body.sha256 === 'string' ? body.sha256 : '';
+  const size = typeof body.size === 'number' ? body.size : 0;
+
+  if (!bookId) return badRequest('bookId is required', request, env);
+  if (!/^[a-f0-9]{64}$/i.test(sha256)) return badRequest('sha256 must be 64 hex characters', request, env);
+  if (!Number.isFinite(size) || size <= 0) return badRequest('size must be a positive number', request, env);
+
+  const config = r2Config(env);
+  if (!config) return storageNotConfigured(request, env);
+
+  // ── keep this inside the free tier ──
+  //
+  // Two reads answer both questions: how much this journal uses, and how much the
+  // deployment uses. `bytes_used` is a denormalised running total per journal so
+  // the first is one row; the second is a SUM over journals, which is a handful
+  // of rows for a personal deployment.
+  const usage = await readUsage(env, journal.id);
+  const quota = checkQuota({ size, journalBytes: usage.journalBytes, totalBytes: usage.totalBytes });
+  if (!quota.allowed) {
+    return json({ error: quota.reason, retryable: quota.retryable ?? false }, 413, corsHeaders(request, env));
+  }
+
+  // A re-upload of the same book costs no new bytes: one object, keyed by hash.
+  const existing = await env.DB.prepare(
+    'SELECT size, sha256 FROM book_files WHERE journal_id = ? AND book_id = ?',
+  )
+    .bind(journal.id, bookId)
+    .first<{ size: number; sha256: string }>();
+  if (existing && existing.sha256 === sha256.toLowerCase()) {
+    const key = objectKey(journal.id, bookId, sha256);
+    const signed = await presign(config, key, 'PUT', size);
+    return json({ url: signed.url, expiresIn: signed.expiresIn, deduplicated: true }, 200, corsHeaders(request, env));
+  }
+
+  // Rate limit last, so a refused-by-quota request does not consume the budget.
+  const rate = await readSigningRate(env, journal.id);
+  const allowed = checkRate(rate);
+  if (!allowed.allowed) {
+    return json({ error: allowed.reason, retryable: allowed.retryable ?? true }, 429, corsHeaders(request, env));
+  }
+  await recordSigning(env, journal.id, rate);
+
+  const key = objectKey(journal.id, bookId, sha256);
+  const signed = await presign(config, key, 'PUT', size);
+
+  // Ledger the object now, before the bytes land. An interrupted PUT then leaves a
+  // row pointing at a missing object, which the cleanup pass removes — the reverse
+  // (bytes with no row) is the case that would strand storage forever.
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO book_files (journal_id, book_id, sha256, size, created_at, delete_after)
+       VALUES (?, ?, ?, ?, ?, NULL)
+       ON CONFLICT(journal_id, book_id) DO UPDATE SET
+         sha256 = excluded.sha256, size = excluded.size, created_at = excluded.created_at, delete_after = NULL`,
+    ).bind(journal.id, bookId, sha256.toLowerCase(), size, Date.now()),
+    env.DB.prepare(
+      `UPDATE journals SET bytes_used = (
+         SELECT COALESCE(SUM(size), 0) FROM book_files WHERE journal_id = ? AND delete_after IS NULL
+       ) WHERE id = ?`,
+    ).bind(journal.id, journal.id),
+  ]);
+
+  return json({ url: signed.url, expiresIn: signed.expiresIn }, 200, corsHeaders(request, env));
+}
+
+/** How many bytes this journal and the whole deployment are storing. */
+async function readUsage(env: Env, journalId: string): Promise<{ journalBytes: number; totalBytes: number }> {
+  const journalRow = await env.DB.prepare('SELECT bytes_used FROM journals WHERE id = ?')
+    .bind(journalId)
+    .first<{ bytes_used: number }>();
+  const totalRow = await env.DB.prepare(
+    'SELECT COALESCE(SUM(bytes_used), 0) AS total FROM journals',
+  ).first<{ total: number }>();
+  return {
+    journalBytes: journalRow?.bytes_used ?? 0,
+    totalBytes: totalRow?.total ?? 0,
+  };
+}
+
+/** Signing counts for the current hour, reset lazily on read. */
+async function readSigningRate(env: Env, journalId: string): Promise<{
+  signingsThisHour: number;
+  windowStartedAt: number;
+  now: number;
+}> {
+  const row = await env.DB.prepare(
+    'SELECT upload_signings, upload_window_start FROM journals WHERE id = ?',
+  )
+    .bind(journalId)
+    .first<{ upload_signings: number; upload_window_start: number }>();
+  return {
+    signingsThisHour: row?.upload_signings ?? 0,
+    windowStartedAt: row?.upload_window_start ?? 0,
+    now: Date.now(),
+  };
+}
+
+async function recordSigning(
+  env: Env,
+  journalId: string,
+  rate: { signingsThisHour: number; windowStartedAt: number; now: number },
+): Promise<void> {
+  const windowMs = 60 * 60 * 1000;
+  const fresh = rate.now - rate.windowStartedAt >= windowMs;
+  await env.DB.prepare('UPDATE journals SET upload_signings = ?, upload_window_start = ? WHERE id = ?')
+    .bind(fresh ? 1 : rate.signingsThisHour + 1, fresh ? rate.now : rate.windowStartedAt, journalId)
+    .run();
+}
+
+export async function handleReadUrl(request: Request, env: Env): Promise<Response> {
+  // Create-on-first-contact, matching upload-url: otherwise a device that added
+  // a book but never synced could not even be refused honestly — it would get
+  // a 401 that reads like "bad key" when the truth is "no journal yet".
+  const journal = await resolveJournal(request, env, true);
+  if (!journal) return unauthorised(corsHeaders(request, env));
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return badRequest('Body is not valid JSON', request, env);
+  }
+  if (!isRecord(body)) return badRequest('Body must be an object', request, env);
+
+  const bookId = typeof body.bookId === 'string' ? body.bookId : '';
+  const sha256 = typeof body.sha256 === 'string' ? body.sha256 : '';
+  if (!bookId) return badRequest('bookId is required', request, env);
+  if (!/^[a-f0-9]{64}$/i.test(sha256)) return badRequest('sha256 must be 64 hex characters', request, env);
+
+  const config = r2Config(env);
+  if (!config) return storageNotConfigured(request, env);
+
+  // Sign a read only when the ledger says the object should exist. Without this
+  // check any capability holder can mint read URLs for keys it can guess (the key
+  // layout is deterministic), and each signed URL is a free-ish Class B request
+  // against the bucket even when it 404s. A 404 here is honest and costs one
+  // cheap D1 read instead of a signing plus a doomed R2 round trip.
+  const ledgered = await env.DB.prepare(
+    'SELECT sha256 FROM book_files WHERE journal_id = ? AND book_id = ?',
+  )
+    .bind(journal.id, bookId)
+    .first<{ sha256: string }>();
+  if (!ledgered || ledgered.sha256 !== sha256.toLowerCase()) {
+    return json({ error: 'No stored file matches this book.' }, 404, corsHeaders(request, env));
+  }
+
+  // Reads share the upload signing budget: every signature is a Worker
+  // invocation, and a loop of read signings burns the same daily request
+  // allowance an upload loop would.
+  const rate = await readSigningRate(env, journal.id);
+  const allowed = checkRate(rate);
+  if (!allowed.allowed) {
+    return json({ error: allowed.reason, retryable: allowed.retryable ?? true }, 429, corsHeaders(request, env));
+  }
+  await recordSigning(env, journal.id, rate);
+
+  const key = objectKey(journal.id, bookId, sha256);
+  const signed = await presign(config, key, 'GET');
+  return json({ url: signed.url, expiresIn: signed.expiresIn }, 200, corsHeaders(request, env));
+}
