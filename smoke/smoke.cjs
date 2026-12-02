@@ -134,4 +134,126 @@ const fakeBook = { totalPages: 242, currentPage: 121, status: 'reading' };
 assert.strictEqual(progressPercent(fakeBook), 50);
 console.log('✓ Utils (dates, progress)');
 
-console.log('\nAll smoke tests passed.');
+// --- 6. Play Books .docx parser ---
+// A .docx is a ZIP; build a minimal one with stored (uncompressed) entries so
+// the test needs no DecompressionStream. The document mirrors a real Google
+// Play Books notes export: title/author block, a "Annotations by color"
+// section, and an "All your annotations" section repeating the same
+// highlights, plus a bookmark (date + page, no text).
+function zipStored(entries) {
+  const local = [];
+  const central = [];
+  let offset = 0;
+  for (const [name, content] of entries) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const data = Buffer.from(content, 'utf8');
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0); // local file header signature
+    lfh.writeUInt16LE(20, 4); // version needed
+    lfh.writeUInt16LE(0, 8); // method 0 = stored
+    lfh.writeUInt32LE(data.length, 18); // compressed size
+    lfh.writeUInt32LE(data.length, 22); // uncompressed size
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    local.push(lfh, nameBuf, data);
+
+    const cdh = Buffer.alloc(46);
+    cdh.writeUInt32LE(0x02014b50, 0); // central directory signature
+    cdh.writeUInt16LE(20, 6); // version needed
+    cdh.writeUInt16LE(0, 10); // method
+    cdh.writeUInt32LE(data.length, 20);
+    cdh.writeUInt32LE(data.length, 24);
+    cdh.writeUInt16LE(nameBuf.length, 28);
+    cdh.writeUInt32LE(offset, 42); // local header offset
+    central.push(Buffer.concat([cdh, nameBuf]));
+
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const centralBuf = Buffer.concat(central);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); // end of central directory
+  eocd.writeUInt16LE(entries.length, 10); // entry count
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16); // central directory offset
+  return Buffer.concat([...local, centralBuf, eocd]);
+}
+
+const docxXml = [
+  '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+  '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>',
+  '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>How to Know a Person</w:t></w:r></w:p>',
+  '<w:p><w:r><w:t>David Brooks</w:t></w:r></w:p>',
+  '<w:p><w:r><w:t>Random House Publishing Group</w:t></w:r></w:p>',
+  '<w:p><w:r><w:t>This document is overwritten when you make changes in Play Books.</w:t></w:r></w:p>',
+  '<w:p/>',
+  '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Annotations by color</w:t></w:r></w:p>',
+  '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Yellow</w:t></w:r></w:p>',
+  // Highlight with a note; the page number sits in a hyperlink like the real export.
+  '<w:p><w:r><w:rPr><w:shd w:fill="fde096" w:val="clear"/><w:i w:val="1"/></w:rPr><w:t>You can be loved by a person yet not be known by them.</w:t></w:r></w:p>',
+  '<w:p><w:r><w:t>Love does not guarantee knowing.</w:t></w:r></w:p>',
+  '<w:p><w:r><w:t>November 26, 2026</w:t></w:r></w:p>',
+  '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:hyperlink><w:r><w:t>28</w:t></w:r></w:hyperlink></w:p>',
+  // Highlight without a note; w:t carries an XML entity that must be decoded.
+  '<w:p><w:r><w:rPr><w:shd w:fill="fde096" w:val="clear"/></w:rPr><w:t xml:space="preserve">Ickes finds that the longer many couples are married, the less accurate they are &amp; stay.</w:t></w:r></w:p>',
+  '<w:p><w:r><w:t>November 26, 2026</w:t></w:r></w:p>',
+  '<w:p><w:hyperlink><w:r><w:t>19</w:t></w:r></w:hyperlink></w:p>',
+  // Bookmark: date + page but no highlighted text; must be skipped.
+  '<w:p><w:r><w:t>November 26, 2026</w:t></w:r></w:p>',
+  '<w:p><w:hyperlink><w:r><w:t>43</w:t></w:r></w:hyperlink></w:p>',
+  // Second section repeats the same annotations; results must dedupe.
+  '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>All your annotations</w:t></w:r></w:p>',
+  '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Part 1: I See You</w:t></w:r></w:p>',
+  '<w:p><w:r><w:rPr><w:shd w:fill="fde096" w:val="clear"/></w:rPr><w:t>You can be loved by a person yet not be known by them.</w:t></w:r></w:p>',
+  '<w:p><w:r><w:t>Love does not guarantee knowing.</w:t></w:r></w:p>',
+  '<w:p><w:r><w:t>November 26, 2026</w:t></w:r></w:p>',
+  '<w:p><w:hyperlink><w:r><w:t>28</w:t></w:r></w:hyperlink></w:p>',
+  '</w:body></w:document>',
+].join('\n');
+const docxBuffer = zipStored([
+  ['[Content_Types].xml', '<Types/>'],
+  ['word/document.xml', docxXml],
+]);
+
+const { parseDocxAnnotationFile } = require(path.join(dist, 'lib', 'playbooks.js'));
+
+(async () => {
+  const arrayBuffer = docxBuffer.buffer.slice(
+    docxBuffer.byteOffset,
+    docxBuffer.byteOffset + docxBuffer.byteLength,
+  );
+  const parsedDocx = await parseDocxAnnotationFile(
+    'TwfRdwc5-Notes from _How to Know a Person_.docx',
+    arrayBuffer,
+  );
+  assert.strictEqual(parsedDocx.kind, 'playbooks-doc');
+  assert.strictEqual(parsedDocx.docs.length, 1, 'one doc from the docx');
+  assert.strictEqual(parsedDocx.docs[0].bookTitle, 'How to Know a Person', 'title from Heading1');
+  assert.strictEqual(parsedDocx.docs[0].author, 'David Brooks', 'author line');
+  assert.strictEqual(parsedDocx.docs[0].highlights.length, 2, 'duplicate section deduped, bookmark skipped');
+  assert.strictEqual(parsedDocx.docs[0].highlights[0].note, 'Love does not guarantee knowing.', 'note attached');
+  assert.strictEqual(parsedDocx.docs[0].highlights[0].position, 'p. 28', 'page position from hyperlink');
+  assert.strictEqual(
+    parsedDocx.docs[0].highlights[1].text.includes(' & stay.'),
+    true,
+    'XML entities decoded in highlight text',
+  );
+  assert.strictEqual(parsedDocx.docs[0].highlights[1].position, 'p. 19');
+
+  // Title fallback for exports without any Heading1 paragraphs.
+  const untitledXml = docxXml.replace(
+    /<w:p><w:pPr><w:pStyle w:val="Heading1"\/><\/w:pPr>[\s\S]*?<\/w:p>/g,
+    '',
+  );
+  const untitledBuffer = zipStored([['word/document.xml', untitledXml]]);
+  const untitledArray = untitledBuffer.buffer.slice(
+    untitledBuffer.byteOffset,
+    untitledBuffer.byteOffset + untitledBuffer.byteLength,
+  );
+  const parsedUntitled = await parseDocxAnnotationFile('Notes from _War and Peace_.docx', untitledArray);
+  assert.strictEqual(parsedUntitled.docs[0].bookTitle, 'War and Peace', 'title from filename fallback');
+
+  console.log('✓ Play Books .docx parser (zip read, notes, pages, dedupe, title fallback)');
+  console.log('\nAll smoke tests passed.');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
