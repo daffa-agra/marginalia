@@ -115,7 +115,7 @@ The reader is planned in phases. The architecture and typography specifications 
 ## Importing Play Books highlights
 
 1. In the Play Books app, open a book → **Notes** → **Export notes**. Google saves a document with your highlights to your Google Drive.
-2. Download that document (or any `.html` / `.txt` / `.md` / `.csv` / `.json` notes file).
+2. Download that document — Play Books saves it as a Word `.docx` file (or use any `.html` / `.txt` / `.md` / `.csv` / `.json` notes file).
 3. In Marginalia, drag the file anywhere onto the window (or use **Import notes**).
 4. Preview the parsed highlights, attach them to an existing book or create one, and import. Already-imported quotes are skipped automatically.
 

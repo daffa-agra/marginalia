@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import type { JournalStore } from '../useJournal';
 import type { useToasts } from '../lib/toasts';
 import { Modal } from './Modal';
-import { parseAnnotationFile } from '../lib/playbooks';
+import { parseAnnotationFile, parseDocxAnnotationFile } from '../lib/playbooks';
 import type { ParsedFile } from '../lib/playbooks';
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 import { makeId } from '../lib/utils';
 import { colorForTitle } from '../lib/colors';
 import type { Book } from '../types';
@@ -61,32 +63,47 @@ export function ImportModal({
   const [dragOver, setDragOver] = useState(false);
   const [warning, setWarning] = useState('');
 
+  const applyParsed = (result: ParsedFile) => {
+    if (result.docs.length === 0) {
+      setWarning(`Nothing importable found in “${result.filename}”.`);
+      return;
+    }
+    setParsed(result);
+    setWarning('');
+    setTargets(
+      result.docs.map((doc) => {
+        const match = findMatch(doc.bookTitle, store.data.books);
+        return {
+          key: makeId('t'),
+          bookTitle: doc.bookTitle,
+          author: doc.author,
+          rows: doc.highlights.map((h) => ({ quoteText: h.text, note: h.note, position: h.position })),
+          matchedBookId: match?.id,
+          newAuthor: doc.author ?? '',
+          createNew: !match,
+        };
+      }),
+    );
+  };
+
   const handleFile = (file: File) => {
+    // Play Books "Export notes" saves a Word (.docx) file, which is a ZIP of
+    // XML - it must be read as bytes and unzipped, not as text.
+    if (/\.docx$/i.test(file.name) || file.type === DOCX_MIME) {
+      file
+        .arrayBuffer()
+        .then((buffer) => parseDocxAnnotationFile(file.name, buffer))
+        .then(applyParsed)
+        .catch((err: unknown) =>
+          setWarning(`Could not read that file: ${err instanceof Error ? err.message : 'unknown error'}`),
+        );
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const content = String(reader.result ?? '');
       try {
-        const result = parseAnnotationFile(file.name, content);
-        if (result.docs.length === 0) {
-          setWarning(`Nothing importable found in “${file.name}”.`);
-          return;
-        }
-        setParsed(result);
-        setWarning('');
-        setTargets(
-          result.docs.map((doc) => {
-            const match = findMatch(doc.bookTitle, store.data.books);
-            return {
-              key: makeId('t'),
-              bookTitle: doc.bookTitle,
-              author: doc.author,
-              rows: doc.highlights.map((h) => ({ quoteText: h.text, note: h.note, position: h.position })),
-              matchedBookId: match?.id,
-              newAuthor: doc.author ?? '',
-              createNew: !match,
-            };
-          }),
-        );
+        applyParsed(parseAnnotationFile(file.name, content));
       } catch (err) {
         setWarning(`Could not read that file: ${err instanceof Error ? err.message : 'unknown error'}`);
       }
@@ -169,7 +186,7 @@ export function ImportModal({
             Choose a file
             <input
               type="file"
-              accept=".txt,.md,.csv,.json,.html,.htm,text/plain,text/html,text/csv,application/json"
+              accept=".txt,.md,.csv,.json,.html,.htm,.docx,text/plain,text/html,text/csv,application/json,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
               className="visually-hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
@@ -179,7 +196,7 @@ export function ImportModal({
           </label>
           <p className="muted dropzone-help">
             In the Play Books app, open a book → Notes → Export notes. Google saves a document to your
-            Drive; download it, or use any .txt, .md, .csv, .json or .html notes file.
+            Drive; download it, or use any .docx, .txt, .md, .csv, .json or .html notes file.
           </p>
           {warning && <p className="inline-alert danger">{warning}</p>}
         </div>
