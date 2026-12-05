@@ -134,6 +134,41 @@ const fakeBook = { totalPages: 242, currentPage: 121, status: 'reading' };
 assert.strictEqual(progressPercent(fakeBook), 50);
 console.log('✓ Utils (dates, progress)');
 
+// --- 6. PWA manifest, icons, service worker ---
+const fs = require('fs');
+const publicDir = path.join(__dirname, '..', 'public');
+const manifest = JSON.parse(fs.readFileSync(path.join(publicDir, 'manifest.webmanifest'), 'utf8'));
+assert.strictEqual(manifest.name, 'Marginalia — Book Journal');
+assert.strictEqual(manifest.display, 'standalone', 'opens in its own window');
+assert.strictEqual(manifest.start_url, '/');
+assert.ok(
+  manifest.icons.some((icon) => icon.purpose === 'maskable'),
+  'maskable icon for Android adaptive shapes',
+);
+for (const icon of manifest.icons) {
+  const file = path.join(publicDir, icon.src.replace(/^\//, ''));
+  const bytes = fs.readFileSync(file);
+  assert.ok(bytes.slice(0, 4).toString('latin1') === '\u0089PNG', `icon is a PNG: ${icon.src}`);
+  const [w, h] = icon.sizes.split('x').map(Number);
+  assert.strictEqual(bytes.readUInt32BE(16), w, `icon width matches manifest: ${icon.src}`);
+  assert.strictEqual(bytes.readUInt32BE(20), h, `icon height matches manifest: ${icon.src}`);
+}
+assert.ok(fs.existsSync(path.join(publicDir, 'apple-touch-icon.png')), 'iOS apple-touch-icon exists');
+
+const swSource = fs.readFileSync(path.join(publicDir, 'sw.js'), 'utf8');
+new Function(swSource); // throws on a syntax error
+assert.ok(/addEventListener\('fetch'/.test(swSource), 'service worker handles fetch');
+assert.ok(
+  /url\.origin !== self\.location\.origin/.test(swSource),
+  'service worker never caches cross-origin (API + R2 book files)',
+);
+assert.ok(/request\.mode === 'navigate'/.test(swSource), 'service worker answers offline navigations');
+
+const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+assert.ok(indexHtml.includes('/manifest.webmanifest'), 'index.html links the manifest');
+assert.ok(indexHtml.includes('/apple-touch-icon.png'), 'index.html links the iOS icon');
+console.log('✓ PWA manifest, icon set, service worker');
+
 // --- 6. Play Books .docx parser ---
 // A .docx is a ZIP; build a minimal one with stored (uncompressed) entries so
 // the test needs no DecompressionStream. The document mirrors a real Google
