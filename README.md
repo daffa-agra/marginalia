@@ -119,6 +119,18 @@ The reader is planned in phases. The architecture and typography specifications 
 3. In Marginalia, drag the file anywhere onto the window (or use **Import notes**).
 4. Preview the parsed highlights, attach them to an existing book or create one, and import. Already-imported quotes are skipped automatically.
 
+## Installing as an app
+
+Marginalia is an installable PWA — no Chrome required. Any browser that can install a web app will offer it once you visit the site:
+
+- **Edge** (desktop & Android): menu → *Apps* → *Install Marginalia*.
+- **Safari on iPhone/iPad**: Share → *Add to Home Screen*.
+- **Firefox on Android**: menu → *Install*.
+- **Chrome / Samsung Internet** (desktop & Android): an install icon appears in the address bar.
+- **Desktop Firefox and Safari on Mac** do not support installing web apps; there the site works as a normal bookmark.
+
+The installed app opens in its own window without browser chrome, gets its own home-screen icon, and works offline: the app shell is cached and the library lives in IndexedDB on the device, so reading and journaling need no connection — only syncing and downloading EPUBs do.
+
 ## Project layout
 
 ```
